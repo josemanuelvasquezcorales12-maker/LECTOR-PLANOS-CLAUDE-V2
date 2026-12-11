@@ -8,12 +8,13 @@ add_library(chavin SHARED
     ${CPP}/font.cpp ${CPP}/builder.cpp ${CPP}/dxf.cpp ${CPP}/finalize.cpp
     ${CPP}/engine.cpp ${CPP}/dwg_convert.cpp ${CPP}/jni_bridge.cpp)
 
-target_compile_options(chavin PRIVATE -O3  -Wall)
+target_compile_options(chavin PRIVATE -O3 -Wall)
 
 # LibreDWG (opcional): lo genera scripts/build_libredwg.sh por ABI
 set(LDWG ${CPP}/third_party/libredwg/${ANDROID_ABI})
 if(EXISTS ${LDWG}/lib/libredwg.a)
     message(STATUS "LibreDWG encontrado para ${ANDROID_ABI}")
+    target_sources(chavin PRIVATE ${CPP}/dwg_convert_c.c)
     target_compile_definitions(chavin PRIVATE CHV_HAVE_LIBREDWG=1)
     target_include_directories(chavin PRIVATE ${LDWG}/include)
     target_link_libraries(chavin PRIVATE ${LDWG}/lib/libredwg.a)
