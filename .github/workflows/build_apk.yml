@@ -1,0 +1,98 @@
+name: Build APK (Lector para Chavín)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      NDK_VERSION: "26.3.11579264"
+      CMAKE_VERSION: "3.22.1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar plataforma, NDK y CMake
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" \
+                     "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}"
+          echo "ANDROID_NDK_ROOT=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Herramientas de compilación
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends make curl xz-utils
+
+      - name: Cache de LibreDWG compilado
+        id: ldwg-cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/cpp/third_party/libredwg
+          key: libredwg-${{ hashFiles('scripts/build_libredwg.sh') }}-ndk26
+
+      - name: Compilar GNU LibreDWG para arm64-v8a y armeabi-v7a
+        if: steps.ldwg-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: bash scripts/build_libredwg.sh
+
+      - name: Verificar LibreDWG
+        run: |
+          for abi in arm64-v8a armeabi-v7a; do
+            if [ -f "app/src/main/cpp/third_party/libredwg/$abi/lib/libredwg.a" ]; then
+              echo "LibreDWG OK para $abi"
+            else
+              echo "::warning::LibreDWG NO disponible para $abi: el APK abrirá solo DXF en ese ABI"
+            fi
+          done
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Preparar firma del APK
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEYPASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/chavin.jks"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$KS"
+            echo "KEYSTORE_PASSWORD=$KS_PASS"  >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KS_ALIAS"         >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${KS_KEYPASS:-$KS_PASS}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v -keystore "$KS" -storepass chavin123 -keypass chavin123 \
+              -alias chavin -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Lector para Chavin, O=Chavin, C=PE"
+            echo "KEYSTORE_PASSWORD=chavin123" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=chavin"            >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=chavin123"      >> "$GITHUB_ENV"
+          fi
+          echo "KEYSTORE_FILE=$KS" >> "$GITHUB_ENV"
+
+      - name: Compilar app-release.apk
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Subir APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
